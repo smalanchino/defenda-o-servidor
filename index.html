@@ -1,0 +1,1534 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Defenda o Servidor</title>
+<style>
+  html,body{margin:0;height:100%;background-color:#000;background-image:radial-gradient(1.5px 1.5px at 20px 30px,#fff,transparent),radial-gradient(1px 1px at 90px 120px,#cfe0ff,transparent),radial-gradient(1.5px 1.5px at 160px 60px,#fff,transparent),radial-gradient(1px 1px at 230px 180px,#d9c2ff,transparent),radial-gradient(ellipse at 15% 20%,rgba(106,43,176,.28),transparent 50%),radial-gradient(ellipse at 85% 80%,rgba(30,58,180,.25),transparent 50%);background-size:260px 220px,260px 220px,260px 220px,260px 220px,100% 100%,100% 100%;display:flex;align-items:center;justify-content:center;
+    font-family:'Courier New',Consolas,monospace;color:#fff;overflow:hidden}
+  /* a tela ocupa ~85% da janela (formato 16:9, sem distorcer) */
+  canvas{display:block;width:min(85vw, calc(85vh * 16 / 9));height:auto;
+    border:4px solid #333;border-radius:6px}
+</style>
+</head>
+<body>
+<canvas id="tela" width="1280" height="720" title="Clique duas vezes para tela cheia"></canvas>
+<script>
+// =====================================================================
+//  CONFIGURAÇÃO — mexa nestes números para deixar mais fácil ou difícil
+// =====================================================================
+const tela = document.getElementById("tela");
+const ctx = tela.getContext("2d");
+const L = tela.width, A = tela.height;
+
+// tempo de cada fase, em segundos (fase 1, 2, 3, 4)
+const TEMPOS = [45, 50, 45, 40, 44];
+
+// FASE 1 e 2
+const VIRUS_FASE_1 = 15;           // vírus para eliminar na fase 1
+const VIRUS_FASE_2 = 20;           // vírus para eliminar na fase 2
+const VELOCIDADE_BOLINHA = 3.0;    // velocidade dos tiros dos vírus
+const MAX_BOLINHAS = 3;            // máximo de tiros dos vírus na tela
+
+// FASE 3 — cobras
+const COBRAS_FASE_3 = 8;           // cobras para eliminar
+const TAMANHO_COBRA = 5;           // pedaços do corpo (cada tiro arranca 1; depois acerta a cabeça)
+const MAX_COBRAS = 4;              // cobras na tela ao mesmo tempo
+
+// FASE 4 — labirinto
+const SEGUNDOS_ATE_VIRUS_SAIR = 5; // quando o vírus começa a perseguir
+const PASSO_JOGADOR = 6;           // quadros para andar 1 casa (menor = mais rápido)
+const PASSO_VIRUS = 14;            // quadros para o vírus andar 1 casa (maior = mais lento)
+
+// FASE 5 — rodovia e caminhões
+const CAPACIDADE = 5;              // vírus que cabem em cada caminhão
+const TOTAL_CAMINHOES = 36;        // caminhões no estacionamento (bastante, pra procurar!)
+const INTERVALO_INICIAL = 130;     // em CADA faixa: no começo, um vírus a cada 2,2 s...
+const INTERVALO_MINIMO = 65;       // ...e vai acelerando até um a cada 1,1 s
+const VELOCIDADE_INICIAL = 1.5;    // velocidade dos vírus no começo da fase
+const VELOCIDADE_MAXIMA = 2.1;     // velocidade no final da fase
+const REPETE_COR = 0.7;            // chance do próximo vírus da faixa ter a mesma cor do anterior
+const DANO_INVASAO = 8;            // quanto de UPTIME cada vírus que entra no servidor tira
+
+// VIDAS — valem para o jogo todo
+const VIDAS = 3;
+
+// TAMANHO DOS CAMINHÕES (1 = tamanho original)
+const ESCALA_PATIO = 0.62;         // caminhões no pátio
+const ESCALA_VAGA = 0.75;          // caminhões estacionados nas vagas
+
+// MÚSICA
+const VOLUME_MUSICA = 1;           // 0 = sem música, 1 = normal, 2 = mais alta
+
+// DEFENSOR
+const PX_DEFENSOR = 5;             // tamanho de cada "pixel" do defensor
+const PX_VIRUS = 5;                // tamanho de cada "pixel" dos vírus
+const VELOCIDADE_DEFENSOR = 11;    // quanto o defensor anda por quadro
+
+const VERDE = "#39ff14", AMARELO = "#ffe600", VERMELHO = "#ff3b3b", CIANO = "#00e5ff", LARANJA = "#ff8c1a";
+const CORES = [VERMELHO, AMARELO, VERDE, CIANO];
+
+// 6 servidores lá embaixo
+const SERVIDORES = [0, 1, 2, 3, 4, 5].map(i => ({ x: 50 + i * 206, y: A - 72, largura: 150 }));
+
+// =====================================================================
+//  DEFENSORES — cada um representa uma profissão real de segurança
+//  No desenho: "X" = cor principal, "o" = cor de detalhe
+// =====================================================================
+const DEFENSORES = [
+  {
+    nome: "NAVE DE DEFESA", profissao: "Analista de Cibersegurança",
+    descricao: "protege sistemas contra ataques",
+    cor: VERDE, detalhe: "#b6ffa0",
+    desenho: ["      X      ", "     XXX     ", "     XoX     ", "  X XXXXX X  ",
+              " XXXXXXXXXXX ", "XXXXXXoXXXXXX", "XXXXXXXXXXXXX", "XX XX   XX XX"],
+  },
+  {
+    nome: "FIREWALL", profissao: "Analista de Segurança de Redes",
+    descricao: "controla o que entra e sai da rede",
+    cor: LARANJA, detalhe: AMARELO,
+    desenho: ["      o      ", "     ooo     ", " XXXXXXXXXXX ", " XoooXoooXoX ", " XXXXXXXXXXX ",
+              " XoXoooXoooX ", " XXXXXXXXXXX ", "  XoooXoooX  ", "   XXXXXXX   ", "     XXX     "],
+  },
+  {
+    nome: "ROBÔ ANTIVÍRUS", profissao: "Analista de SOC",
+    descricao: "monitora e responde a ataques 24h",
+    cor: CIANO, detalhe: "#ffffff",
+    desenho: ["  X       X  ", "   X     X   ", "  XXXXXXXXX  ", "  XoXXXXXoX  ", "  XXXXXXXXX  ",
+              "  XX ooo XX  ", "XXXXXXXXXXXXX", "X XXXXXXXXX X", "  XXX   XXX  "],
+  },
+];
+
+// =====================================================================
+//  SONS — gerados na hora pelo navegador (Web Audio), sem arquivos de áudio
+// =====================================================================
+let audio = null, somLigado = true;
+
+function iniciarAudio() {   // o navegador só deixa tocar som depois que a pessoa aperta uma tecla
+  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state === "suspended") audio.resume();
+}
+
+// um "bip": frequência (Hz), duração (s), tipo de onda, volume, frequência final e atraso
+function tom(freq, dur, tipo = "square", vol = 0.06, freqFinal = null, atraso = 0) {
+  if (!audio || !somLigado) return;
+  const t = audio.currentTime + atraso;
+  const osc = audio.createOscillator(), ganho = audio.createGain();
+  osc.type = tipo;
+  osc.frequency.setValueAtTime(freq, t);
+  if (freqFinal) osc.frequency.exponentialRampToValueAtTime(freqFinal, t + dur);
+  ganho.gain.setValueAtTime(vol, t);
+  ganho.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  osc.connect(ganho).connect(audio.destination);
+  osc.start(t); osc.stop(t + dur);
+}
+
+// chiado (barulho de explosão)
+function ruido(dur, vol = 0.12) {
+  if (!audio || !somLigado) return;
+  const amostras = Math.floor(audio.sampleRate * dur), buffer = audio.createBuffer(1, amostras, audio.sampleRate);
+  const dados = buffer.getChannelData(0);
+  for (let i = 0; i < amostras; i++) dados[i] = (Math.random() * 2 - 1) * (1 - i / amostras);
+  const fonte = audio.createBufferSource(), filtro = audio.createBiquadFilter(), ganho = audio.createGain();
+  fonte.buffer = buffer; filtro.type = "lowpass"; filtro.frequency.value = 1200; ganho.gain.value = vol;
+  fonte.connect(filtro).connect(ganho).connect(audio.destination);
+  fonte.start();
+}
+
+const SONS = {
+  tecla:    () => tom(660, 0.05, "square", 0.04),
+  confirma: () => { tom(523, 0.08, "square", 0.05); tom(784, 0.12, "square", 0.05, null, 0.08); },
+  tiro:     () => tom(900, 0.09, "square", 0.035, 200),
+  explosao: () => tom(600, 0.15, "square", 0.05, 80),      // "pou!"
+  pedaco:   () => tom(500, 0.07, "square", 0.05, 250),
+  dano:     () => { tom(160, 0.3, "sawtooth", 0.08, 50); ruido(0.15, 0.08); },
+  bip:      () => tom(880, 0.1, "square", 0.05),
+  sirene:   () => [0, 0.2, 0.4].forEach(a => tom(700, 0.18, "sawtooth", 0.05, 1100, a)),
+  batida:   nota => tom(nota, 0.1, "triangle", 0.12),
+  fase:     () => [523, 659, 784, 1047].forEach((f, i) => tom(f, 0.16, "square", 0.06, null, i * 0.12)),
+  vitoria:  () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tom(f, 0.2, "square", 0.06, null, i * 0.14)),
+  derrota:  () => [392, 330, 262, 196].forEach((f, i) => tom(f, 0.3, "triangle", 0.12, null, i * 0.25)),
+  erro:     () => tom(140, 0.2, "square", 0.05),
+  estaciona:() => tom(300, 0.12, "square", 0.04, 600),
+  embarque: () => tom(700, 0.06, "square", 0.03, 1100),
+  buzina:   () => { tom(440, 0.12, "square", 0.04); tom(440, 0.15, "square", 0.04, null, 0.18); },
+};
+
+// ---------------- MÚSICA DE FUNDO (chiptune em loop: Lá menor, Fá, Dó, Sol) ----------------
+let proximaNota = 0, passoMusica = 0;
+
+function nota(freq, quando, dur, tipo, vol) {
+  const osc = audio.createOscillator(), ganho = audio.createGain();
+  osc.type = tipo; osc.frequency.value = freq;
+  ganho.gain.setValueAtTime(vol, quando);
+  ganho.gain.exponentialRampToValueAtTime(0.0001, quando + dur);
+  osc.connect(ganho).connect(audio.destination);
+  osc.start(quando); osc.stop(quando + dur);
+}
+
+const ACORDES = [
+  [110.0, [440, 523, 659]],   // Lá menor
+  [87.31, [349, 440, 523]],   // Fá
+  [130.8, [523, 659, 784]],   // Dó
+  [98.00, [392, 494, 587]],   // Sol
+];
+const ARPEJO = [0, 1, 2, 1, 0, 2, 1, 2];
+
+function tocarPasso(passo, quando, dur) {
+  const [baixo, notas] = ACORDES[(passo / 16 | 0) % 4], p = passo % 16, v = VOLUME_MUSICA;
+  if (p % 4 === 0) nota(baixo, quando, dur * 1.8, "triangle", 0.09 * v);         // baixo
+  if (p % 4 === 2) nota(baixo * 2, quando, dur * 0.9, "triangle", 0.05 * v);
+  if (p % 2 === 0) nota(notas[ARPEJO[p / 2]], quando, dur * 0.9, "square", 0.016 * v);   // melodia
+}
+
+// MÚSICA DAS FASES: animada, com bateria (bumbo + chimbal), baixo pulando e melodia
+const BAIXO_JOGO = [130.8, 98.0, 110.0, 87.31];            // Dó, Sol, Lá menor, Fá
+const MELODIA_JOGO = [
+  659, 784, 1047, 784, 659, 0, 587, 659,
+  587, 784,  988, 784, 587, 0, 494, 587,
+  523, 659,  880, 659, 523, 0, 494, 523,
+  523, 698,  880, 698, 659, 0, 587, 523,
+];
+let bufferRuido = null;
+function bateria(quando, tipo) {
+  const v = VOLUME_MUSICA;
+  if (tipo === "bumbo") {                                    // "tum": um grave que cai rápido
+    const osc = audio.createOscillator(), g = audio.createGain();
+    osc.frequency.setValueAtTime(150, quando); osc.frequency.exponentialRampToValueAtTime(45, quando + 0.1);
+    g.gain.setValueAtTime(0.16 * v, quando); g.gain.exponentialRampToValueAtTime(0.0001, quando + 0.12);
+    osc.connect(g).connect(audio.destination); osc.start(quando); osc.stop(quando + 0.13);
+  } else {                                                   // "tss": chiadinho bem curto e agudo
+    if (!bufferRuido) {
+      bufferRuido = audio.createBuffer(1, audio.sampleRate * 0.05, audio.sampleRate);
+      const d = bufferRuido.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const f = audio.createBufferSource(), filtro = audio.createBiquadFilter(), g = audio.createGain();
+    f.buffer = bufferRuido; filtro.type = "highpass"; filtro.frequency.value = 7000;
+    g.gain.setValueAtTime(0.025 * v, quando); g.gain.exponentialRampToValueAtTime(0.0001, quando + 0.04);
+    f.connect(filtro).connect(g).connect(audio.destination); f.start(quando); f.stop(quando + 0.05);
+  }
+}
+function tocarPassoJogo(passo, quando, dur) {
+  const compasso = (passo / 16 | 0) % 4, p = passo % 16, v = VOLUME_MUSICA, raiz = BAIXO_JOGO[compasso];
+  if (p % 4 === 0) bateria(quando, "bumbo");
+  if (p % 4 === 2) bateria(quando, "chimbal");
+  if (p % 2 === 0) nota(p % 4 === 0 ? raiz : raiz * 2, quando, dur * 1.6, "triangle", 0.08 * v);   // baixo pulando
+  if (p % 2 === 0) {
+    const n = MELODIA_JOGO[compasso * 8 + p / 2];
+    if (n) nota(n, quando, dur * 1.5, "square", 0.022 * v);                                      // melodia
+  }
+}
+
+let musicaAtual = "";
+function tocarMusica() {
+  const s = estado;
+  if (!audio || !somLigado || !VOLUME_MUSICA || ["fim", "vitoria", "perdeuVida"].includes(s.tela)) { proximaNota = 0; musicaAtual = ""; return; }
+  // telas do começo = música do menu; durante as fases = música do jogo
+  const qual = ["nome", "instrucoes", "escolha"].includes(s.tela) ? "menu" : "jogo";
+  if (qual !== musicaAtual) { musicaAtual = qual; passoMusica = 0; }
+  // fica mais rápida quando o jogo aperta
+  const urgente = s.tela === "jogando" && (s.tempoRestante < 10 * 60 || s.uptime <= 30 || (s.fase === 4 && s.perseguidor));
+  const dur = qual === "menu" ? (urgente ? 0.11 : 0.15) : (urgente ? 0.09 : 0.12);   // a das fases é mais rápida
+  if (proximaNota < audio.currentTime) proximaNota = audio.currentTime + 0.05;
+  while (proximaNota < audio.currentTime + 0.15) {
+    if (qual === "menu") tocarPasso(passoMusica, proximaNota, dur);
+    else tocarPassoJogo(passoMusica, proximaNota, dur);
+    passoMusica = (passoMusica + 1) % 64;
+    proximaNota += dur;
+  }
+}
+
+// =====================================================================
+//  ESTADO DO JOGO
+// =====================================================================
+let estado = {
+  tela: "nome",     // "nome" | "escolha" | "aviso" | "escolhaNave" | "jogando" | "fim" | "vitoria"
+  nome: "", escolhido: 0, nave: 3,   // nave = 1 caça, 2 cargueiro, 3 disco
+  tempo: 0, pontos: 0, uptime: 100, fase: 1,
+  jogador: { x: L / 2, y: A - 150 },
+  tiros: [], ataques: [], virus: [], cobras: [], particulas: [],
+};
+let teclas = {};
+
+function novoJogo() {
+  Object.assign(estado, { pontos: 0, uptime: 100, vidas: VIDAS });
+  iniciarFase(1);
+}
+
+function iniciarFase(numero) {
+  const s = estado;
+  s.fase = numero;
+  s.uptime = 100;                         // cada fase começa com o servidor 100%
+  s.eliminados = 0;
+  s.tempoRestante = TEMPOS[numero - 1] * 60;
+  s.motivo = "";
+  s.tiros = []; s.ataques = []; s.virus = []; s.cobras = [];
+  s.direcao = 1; s.proximoVirus = 0; s.proximaCobra = 0;
+  s.jogador = { x: L / 2, y: A - 150, velocidade: VELOCIDADE_DEFENSOR, recarga: 0 };
+  if (numero === 1) criarFormacao();
+  if (numero === 4) criarLabirinto();
+  if (numero === 5) criarRodovia();
+  s.tela = "aviso";                       // mostra a mensagem da fase e espera o CONTINUAR
+  teclas = {};
+}
+
+function metaDaFase() {
+  return [VIRUS_FASE_1, VIRUS_FASE_2, COBRAS_FASE_3, 1, 1][estado.fase - 1];
+}
+
+// --- FASE 1: vírus em formação ---
+function criarFormacao() {
+  for (let linha = 0; linha < 3; linha++) {
+    for (let col = 0; col < 5; col++) {
+      estado.virus.push({ x: 410 + col * 115, y: 130 + linha * 75, cor: linha, vivo: true });
+    }
+  }
+}
+
+// --- FASE 2: vírus soltos que passeiam e depois mergulham nos servidores ---
+function criarVirusSolto() {
+  estado.virus.push({
+    x: 80 + Math.random() * (L - 160), y: 80,
+    vx: (Math.random() < 0.5 ? -1 : 1) * (1.2 + Math.random() * 1.2),
+    vy: 0.4 + Math.random() * 0.5,
+    cor: Math.floor(Math.random() * 4), vivo: true,
+    modo: "passeando", espera: 90 + Math.random() * 160,
+  });
+}
+
+// --- FASE 3: cobras que serpenteiam ---
+function criarCobra() {
+  const x = 120 + Math.random() * (L - 240);
+  estado.cobras.push({
+    x, y: 70,
+    angulo: Math.PI / 2 + (Math.random() - 0.5),   // começa descendo
+    trilha: [],                                    // por onde a cabeça passou (o corpo segue)
+    tamanho: TAMANHO_COBRA,
+    cor: Math.floor(Math.random() * 4),
+    fase: Math.random() * 10,
+    modo: "passeando", espera: 110 + Math.random() * 130,
+    vivo: true,
+  });
+}
+
+// --- FASE 4: labirinto aleatório ---
+const CASA = 32;                          // tamanho de cada casa do labirinto
+const COLUNAS = 37, LINHAS = 19;          // precisam ser ímpares (maior = mais difícil)
+const ATALHOS = 8;                        // caminhos extras (menos = mais becos sem saída)
+const LAB_X = (L - COLUNAS * CASA) / 2, LAB_Y = 74;
+
+function criarLabirinto() {
+  // 1 = parede, 0 = caminho. Começa tudo parede e vai "cavando" (algoritmo backtracking)
+  const g = Array.from({ length: LINHAS }, () => Array(COLUNAS).fill(1));
+  const pilha = [[1, 1]];
+  g[1][1] = 0;
+  while (pilha.length) {
+    const [l, c] = pilha[pilha.length - 1];
+    const vizinhos = [[0, 2], [0, -2], [2, 0], [-2, 0]]
+      .map(([dl, dc]) => [l + dl, c + dc, dl, dc])
+      .filter(([nl, nc]) => nl > 0 && nl < LINHAS - 1 && nc > 0 && nc < COLUNAS - 1 && g[nl][nc] === 1);
+    if (!vizinhos.length) { pilha.pop(); continue; }
+    const [nl, nc, dl, dc] = vizinhos[Math.floor(Math.random() * vizinhos.length)];
+    g[l + dl / 2][c + dc / 2] = 0;        // derruba a parede entre as duas casas
+    g[nl][nc] = 0;
+    pilha.push([nl, nc]);
+  }
+  // abre alguns atalhos extras, para dar para fugir do vírus por mais de um caminho
+  for (let i = 0; i < ATALHOS; i++) {
+    const l = 1 + Math.floor(Math.random() * (LINHAS - 2));
+    const c = 1 + Math.floor(Math.random() * (COLUNAS - 2));
+    if ((l + c) % 2 === 1) g[l][c] = 0;
+  }
+  const s = estado;
+  s.lab = g;
+  s.saida = casaParaSaida(g, 1, 1);          // o servidor fica longe do início (sem exagerar)
+  s.heroi = criarAndante(1, 1, PASSO_JOGADOR);
+  s.perseguidor = null;
+  s.soltaVirus = SEGUNDOS_ATE_VIRUS_SAIR * 60;
+  s.direcaoHeroi = 1;
+}
+
+// mede a distância de cada casa até o início e sorteia uma saída entre 140 e 175 casas
+const DISTANCIA_MIN = 140, DISTANCIA_MAX = 175;
+function casaParaSaida(g, l0, c0) {
+  const dist = { [l0 + "," + c0]: 0 }, fila = [[l0, c0]], boas = [];
+  let longe = { l: l0, c: c0 }, maior = 0;
+  while (fila.length) {
+    const [l, c] = fila.shift(), d = dist[l + "," + c];
+    if (d > maior) { maior = d; longe = { l, c }; }
+    if (d >= DISTANCIA_MIN && d <= DISTANCIA_MAX && l % 2 && c % 2) boas.push({ l, c });
+    for (const [dl, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nl = l + dl, nc = c + dc, chave = nl + "," + nc;
+      if (g[nl] && g[nl][nc] === 0 && !(chave in dist)) { dist[chave] = d + 1; fila.push([nl, nc]); }
+    }
+  }
+  return boas.length ? boas[Math.floor(Math.random() * boas.length)] : longe;
+}
+
+function criarAndante(l, c, passo) {
+  return { l, c, deL: l, deC: c, t: 1, passo };   // t vai de 0 a 1 enquanto anda de uma casa para outra
+}
+
+// --- FASE 5: rodovia + estacionamento cheio de caminhões misturados ---
+// 8 cores: vermelho, azul, verde, amarelo, rosa, laranja, roxo, ciano
+const CORES_CAMINHAO = ["#ff3b3b", "#3b82ff", "#39ff14", "#ffe600", "#ff4fd8", "#ff8c1a", "#9b5cff", "#00e5ff"];
+const GATE_X = 1040, SERVIDOR_X = 1150, ESTRADA_Y = 132;
+// faixa dupla: as duas pistas saem do portal e se juntam no funil antes da cancela
+const PORTAL_X = 300, FAIXAS_Y = [104, 160], LARG_FAIXA = 17, JUNTA_X = 960;
+const VAGAS_X = [355, 545, 735, 925], VAGA_Y = 272;        // 4 vagas
+// pátio de caminhões (vista de lado): 4 fileiras com 9 caminhões cada
+const COLS_LOTE = 9, FILEIRAS_LOTE = 4, ESPACO_X = 118, ESPACO_Y = 78;
+const LOTE_X = 90, LOTE_Y = 352, LOTE_L = 1100, LOTE_A = 318;
+
+function sortear(n) { return Math.floor(Math.random() * n); }
+function embaralhar(lista) {
+  for (let i = lista.length - 1; i > 0; i--) { const j = sortear(i + 1); [lista[i], lista[j]] = [lista[j], lista[i]]; }
+  return lista;
+}
+
+function criarRodovia() {
+  const s = estado;
+  // cores dos caminhões: todas misturadas
+  const cores = Array.from({ length: TOTAL_CAMINHOES }, () => sortear(CORES_CAMINHAO.length));
+
+  // posições no pátio (as cores já vêm embaralhadas)
+  const lugares = [];
+  for (let f = 0; f < FILEIRAS_LOTE; f++) for (let c = 0; c < COLS_LOTE; c++) lugares.push([f, c]);
+  s.lote = cores.map((cor, i) => {
+    const [f, c] = lugares[i];
+    return { cor, estado: "lote", ocupados: 0, reservados: 0,
+             x: 175 + c * ESPACO_X, y: 395 + f * ESPACO_Y };
+  });
+
+  s.estrada = [];                           // começa vazia: os vírus saem do portal
+  s.vagas = VAGAS_X.map(() => null);
+  s.embarques = [];
+  s.proximoSpawn = [20, 70];                // cada faixa tem o seu "relógio" de vírus
+  s.ultimaCor = [null, null];
+  s.tempoFase = 0;
+  s.saindo = [];                            // caminhões lotados indo embora (já liberaram a vaga)
+  s.selecionado = null;
+  s.mensagem = null;
+}
+
+// leva o caminhão escolhido para a vaga (a que a pessoa clicou, ou a primeira livre)
+function tirarCaminhao(c, vagaEscolhida = null) {
+  const s = estado;
+  if (!c || c.estado !== "lote") { s.mensagem = { texto: "Primeiro escolha uma nave no hangar", t: 80 }; SONS.erro(); return; }
+  const vaga = vagaEscolhida ?? s.vagas.indexOf(null);
+  if (vaga < 0) { SONS.erro(); s.mensagem = { texto: "VAGAS CHEIAS! Espere uma nave lotar", t: 90 }; return; }
+  if (s.vagas[vaga]) { SONS.erro(); s.mensagem = { texto: "Essa vaga está ocupada", t: 70 }; return; }
+  Object.assign(c, { estado: "indo", vaga, t: 0, deX: c.x, deY: c.y });
+  s.vagas[vaga] = c;
+  SONS.estaciona();
+  s.selecionado = null;                     // a próxima escolha é sempre do jogador
+}
+
+// setas: pula para o caminhão mais próximo naquela direção
+function moverSelecao(dx, dy) {
+  const s = estado, atual = s.selecionado;
+  if (!atual) { s.selecionado = s.lote.find(c => c.estado === "lote") || null; SONS.tecla(); return; }
+  let melhor = null, nota = Infinity;
+  s.lote.filter(c => c.estado === "lote" && c !== atual).forEach(c => {
+    const vx = c.x - atual.x, vy = c.y - atual.y;
+    const frente = vx * dx + vy * dy, lado = Math.abs(vx * dy - vy * dx);
+    if (frente <= 5) return;
+    const n = frente + lado * 2;
+    if (n < nota) { nota = n; melhor = c; }
+  });
+  if (melhor) { s.selecionado = melhor; SONS.tecla(); }
+}
+
+// sorteia a cor do próximo vírus: só cores que ainda têm caminhão (no pátio ou com lugar na vaga)
+function corDoProximoVirus(faixa) {
+  const s = estado, possiveis = [];
+  s.lote.forEach(c => { if (c.estado === "lote") possiveis.push(c.cor, c.cor); });
+  s.vagas.forEach(c => { if (c && c.estado !== "saindo") for (let k = c.reservados; k < CAPACIDADE; k++) possiveis.push(c.cor); });
+  if (!possiveis.length) return sortear(CORES_CAMINHAO.length);
+  const ultima = s.ultimaCor[faixa];
+  const cor = ultima !== null && possiveis.includes(ultima) && Math.random() < REPETE_COR
+    ? ultima : possiveis[sortear(possiveis.length)];
+  s.ultimaCor[faixa] = cor;
+  return cor;
+}
+
+// altura (y) do vírus: segue a sua faixa e entra no funil depois do JUNTA_X
+function yDoVirus(v) {
+  const yFaixa = FAIXAS_Y[v.faixa], yFinal = ESTRADA_Y + (v.faixa ? 6 : -6);
+  if (v.x <= JUNTA_X) return yFaixa;
+  if (v.x >= GATE_X) return yFinal;
+  return yFaixa + (yFinal - yFaixa) * (v.x - JUNTA_X) / (GATE_X - JUNTA_X);
+}
+
+function assentoXY(c, i) {
+  const a = LUGARES_NAVE[estado.nave][i];
+  return { x: VAGAS_X[c.vaga] + a.x * ESCALA_VAGA, y: VAGA_Y + a.y * ESCALA_VAGA };
+}
+
+// =====================================================================
+//  TECLADO
+// =====================================================================
+addEventListener("keydown", e => {
+  const s = estado;
+  if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+  iniciarAudio();
+  if (e.code === "ArrowLeft" || e.code === "ArrowRight") mouse.ativo = false;
+  if (e.code === "KeyM" && s.tela !== "nome") { somLigado = !somLigado; return; }   // M = liga/desliga o som
+
+  if (s.tela === "nome") {                // só letras, sem espaço (só o primeiro nome)
+    if (/^[a-zA-ZÀ-ÿ]$/.test(e.key) && s.nome.length < 12) { s.nome += e.key.toUpperCase(); SONS.tecla(); }
+    if (e.key === "Backspace") s.nome = s.nome.slice(0, -1);
+    if (e.key === "Enter" && s.nome.length > 0) { s.tela = "instrucoes"; SONS.confirma(); }
+    return;
+  }
+  if (s.tela === "instrucoes") {
+    if (e.key === "Enter") { s.tela = "escolha"; SONS.confirma(); }
+    return;
+  }
+  if (s.tela === "escolha") {
+    if (e.code === "ArrowLeft") { s.escolhido = (s.escolhido + DEFENSORES.length - 1) % DEFENSORES.length; SONS.tecla(); }
+    if (e.code === "ArrowRight") { s.escolhido = (s.escolhido + 1) % DEFENSORES.length; SONS.tecla(); }
+    if (e.key === "Enter") { novoJogo(); SONS.confirma(); }
+    return;
+  }
+  if (e.key === "Enter" && s.tela === "aviso") { s.tela = s.fase === 5 ? "escolhaNave" : "jogando"; SONS.confirma(); return; }
+  if (s.tela === "escolhaNave") {                     // escolha da nave: setas + ENTER
+    if (e.code === "ArrowLeft") { s.nave = s.nave === 1 ? 3 : s.nave - 1; SONS.tecla(); }
+    if (e.code === "ArrowRight") { s.nave = s.nave === 3 ? 1 : s.nave + 1; SONS.tecla(); }
+    if (e.key === "Enter") { s.tela = "jogando"; SONS.confirma(); }
+    return;
+  }
+  if (s.tela === "jogando" && s.fase === 5) {          // fase 5: escolhe o caminhão e tira
+    if (e.code === "ArrowLeft") moverSelecao(-1, 0);
+    if (e.code === "ArrowRight") moverSelecao(1, 0);
+    if (e.code === "ArrowUp") moverSelecao(0, -1);
+    if (e.code === "ArrowDown") moverSelecao(0, 1);
+    if (e.code === "Space") tirarCaminhao(s.selecionado);
+    return;
+  }
+  if (e.key === "Enter" && s.tela === "perdeuVida") { s.uptime = 100; iniciarFase(s.fase); SONS.confirma(); return; }
+  if (e.key === "Enter" && (s.tela === "fim" || s.tela === "vitoria")) { s.tela = "escolha"; return; }
+  teclas[e.code] = true;
+});
+addEventListener("keyup", e => (teclas[e.code] = false));
+// botão CONTINUAR (posição dentro da tela do jogo)
+const BOTAO = { x: L / 2 - 140, y: A / 2 + 150, largura: 280, altura: 56 };
+// ---------- MOUSE ----------
+const mouse = { x: null, apertado: false, ativo: false };   // ativo = a pessoa está jogando com o mouse
+
+function posicaoMouse(e) {   // converte a posição do mouse na janela para a posição dentro do jogo
+  const r = tela.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * (L / r.width), y: (e.clientY - r.top) * (A / r.height) };
+}
+tela.addEventListener("mousemove", e => { mouse.x = posicaoMouse(e).x; mouse.ativo = true; });
+tela.addEventListener("mousedown", e => { if (e.button === 0) mouse.apertado = true; });
+addEventListener("mouseup", () => (mouse.apertado = false));
+
+tela.addEventListener("click", e => {
+  const s = estado, { x, y } = posicaoMouse(e);
+  iniciarAudio();
+  if (s.tela === "instrucoes") { s.tela = "escolha"; SONS.confirma(); return; }
+  if (s.tela === "escolha") {                          // clicou num defensor: escolhe e começa
+    DEFENSORES.forEach((d, i) => {
+      const cx = L / 2 + (i - 1) * 360, cy = 370;
+      if (Math.abs(x - cx) < 145 && y > cy - 150 && y < cy + 180) { s.escolhido = i; novoJogo(); SONS.confirma(); }
+    });
+    return;
+  }
+  if (s.tela === "aviso") {
+    if (x > BOTAO.x && x < BOTAO.x + BOTAO.largura && y > BOTAO.y && y < BOTAO.y + BOTAO.altura) { s.tela = s.fase === 5 ? "escolhaNave" : "jogando"; SONS.confirma(); }
+    return;
+  }
+  if (s.tela === "escolhaNave") {                     // clicou numa nave: escolhe e começa
+    [1, 2, 3].forEach(n => {
+      if (Math.abs(x - (L / 2 + (n - 2) * 370)) < 170 && Math.abs(y - (A / 2 + 10)) < 140) { s.nave = n; s.tela = "jogando"; SONS.confirma(); }
+    });
+    return;
+  }
+  if (s.tela === "perdeuVida") { s.uptime = 100; iniciarFase(s.fase); SONS.confirma(); return; }
+  if (s.tela === "fim" || s.tela === "vitoria") { s.tela = "escolha"; return; }
+  // fase 5: clique no caminhão e depois na vaga
+  if (s.tela === "jogando" && s.fase === 5) {
+    const noLote = s.lote.find(c => c.estado === "lote" && Math.abs(x - c.x) < 46 && Math.abs(y - c.y) < 26);
+    if (noLote) { s.selecionado = noLote; SONS.tecla(); return; }
+    const vaga = VAGAS_X.findIndex(vx => Math.abs(x - vx) < 62 && Math.abs(y - VAGA_Y) < 34);
+    if (vaga >= 0) tirarCaminhao(s.selecionado, vaga);
+  }
+});
+tela.addEventListener("dblclick", () => {            // tela cheia (menos durante a partida, pra não atrapalhar os cliques)
+  if (estado.tela === "jogando") return;
+  if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen();
+});
+
+// =====================================================================
+//  LÓGICA — roda 60 vezes por segundo
+// =====================================================================
+function atualizar() {
+  const s = estado;
+  s.tempo++;
+  atualizarParticulas();
+  tocarMusica();
+
+  if (s.tela === "aviso") return;          // espera a pessoa apertar CONTINUAR
+  if (s.tela !== "jogando") return;
+
+  if (s.fase === 4) atualizarFase4();
+  else if (s.fase === 5) atualizarFase5();
+  else {
+    moverJogador();
+    if (s.fase === 1) atualizarFase1();
+    if (s.fase === 2) atualizarFase2();
+    if (s.fase === 3) atualizarFase3();
+    if (s.eliminados >= metaDaFase()) {   // venceu a fase!
+      s.pontos += s.uptime * 5;
+      iniciarFase(s.fase + 1);
+      SONS.fase();
+      return;
+    }
+  }
+
+  if (s.fase !== 4) {                       // o labirinto (fase 4) não tem limite de tempo
+    s.tempoRestante--;
+    if (s.tela === "jogando" && s.tempoRestante <= 0) {
+      s.tempoRestante = 0;
+      if (s.fase === 5 && s.uptime > 0) { s.pontos += s.uptime * 10; s.tela = "vitoria"; SONS.vitoria(); }   // sobreviveu!
+      else { s.tela = "fim"; s.motivo = "tempo"; }
+    }
+  }
+  if (s.uptime <= 0) { s.uptime = 0; s.tela = "fim"; }
+  if (s.tela === "fim") {          // perdeu: gasta um coração e tenta a mesma fase de novo
+    s.vidas--;
+    if (s.vidas > 0) s.tela = "perdeuVida";
+    SONS.derrota();
+    return;
+  }
+}
+
+function moverJogador() {
+  const s = estado, j = s.jogador;
+  if (teclas.ArrowLeft || teclas.KeyA) j.x -= j.velocidade;
+  if (teclas.ArrowRight || teclas.KeyD) j.x += j.velocidade;
+  if (mouse.ativo && mouse.x !== null) j.x += Math.max(-j.velocidade, Math.min(j.velocidade, mouse.x - j.x));   // segue o mouse
+  j.x = Math.max(40, Math.min(L - 40, j.x));
+  j.recarga--;
+  if ((teclas.Space || mouse.apertado) && j.recarga <= 0) { s.tiros.push({ x: j.x, y: j.y - 26 }); j.recarga = 11; SONS.tiro(); }
+  s.tiros.forEach(t => (t.y -= 10));
+  s.tiros = s.tiros.filter(t => t.y > 60);
+}
+
+function eliminar(v, pontos) {
+  v.vivo = false;
+  estado.eliminados++;
+  estado.pontos += pontos;
+  explodir(v.x, v.y, CORES[v.cor]);
+}
+
+function atualizarFase1() {
+  const s = estado, j = s.jogador;
+  const vivos = s.virus.filter(v => v.vivo);
+
+  const velocidade = 0.7 + (VIRUS_FASE_1 - vivos.length) * 0.045;
+  let bateu = false;
+  vivos.forEach(v => { v.x += velocidade * s.direcao; if (v.x < 200 || v.x > L - 200) bateu = true; });
+  if (bateu) { s.direcao *= -1; vivos.forEach(v => (v.y += 14)); }
+
+  if (vivos.length && s.ataques.length < MAX_BOLINHAS && Math.random() < 0.016) {
+    let v;
+    if (Math.random() < 0.25) v = vivos.reduce((a, b) => (Math.abs(b.x - j.x) < Math.abs(a.x - j.x) ? b : a));
+    else v = vivos[Math.floor(Math.random() * vivos.length)];
+    s.ataques.push({ x: v.x, y: v.y + 16 });
+  }
+  s.ataques.forEach(a => (a.y += VELOCIDADE_BOLINHA));
+
+  s.tiros.forEach(t => vivos.forEach(v => {
+    if (v.vivo && Math.abs(t.x - v.x) < 27 && Math.abs(t.y - v.y) < 22) { eliminar(v, 10); t.y = -99; }
+  }));
+  s.tiros.forEach(t => s.ataques.forEach(a => {
+    if (Math.abs(t.x - a.x) < 20 && Math.abs(t.y - a.y) < 24) {
+      explodir(a.x, a.y, AMARELO); a.y = A + 99; t.y = -99; s.pontos += 5;
+    }
+  }));
+  s.ataques.forEach(a => {
+    if (Math.abs(a.x - j.x) < 32 && Math.abs(a.y - j.y) < 22) {
+      explodir(j.x, j.y, DEFENSORES[s.escolhido].cor); a.y = A + 99; s.uptime -= 8; SONS.dano();
+    } else if (a.y > A - 75 && a.y < A) {
+      explodir(a.x, A - 75, VERMELHO); a.y = A + 99; s.uptime -= 3; SONS.dano();
+    }
+  });
+  s.ataques = s.ataques.filter(a => a.y < A);
+
+  if (vivos.some(v => v.y > A - 190)) s.uptime = 0;
+}
+
+function atualizarFase2() {
+  const s = estado, j = s.jogador;
+
+  s.proximoVirus--;
+  if (s.proximoVirus <= 0 && s.virus.length < 9) { criarVirusSolto(); s.proximoVirus = 45; }
+
+  s.virus.forEach(v => {
+    if (v.modo === "passeando") {
+      v.x += v.vx; v.y += v.vy;
+      if (v.x < 40 || v.x > L - 40) v.vx *= -1;
+      if (v.y > A - 330) v.vy = -Math.abs(v.vy);
+      if (v.y < 80) v.vy = Math.abs(v.vy);
+      if (--v.espera <= 0) {
+        const alvo = SERVIDORES[Math.floor(Math.random() * SERVIDORES.length)];
+        v.modo = "atacando"; v.alvoX = alvo.x + alvo.largura / 2; v.alvoY = alvo.y + 12;
+      }
+    } else {
+      const dx = v.alvoX - v.x, dy = v.alvoY - v.y, dist = Math.hypot(dx, dy);
+      v.x += (dx / dist) * 2.6; v.y += (dy / dist) * 2.6;
+      if (dist < 14) { v.vivo = false; s.uptime -= 12; SONS.dano(); explodir(v.x, v.y, VERMELHO); }
+    }
+  });
+
+  s.tiros.forEach(t => s.virus.forEach(v => {
+    if (v.vivo && Math.abs(t.x - v.x) < 28 && Math.abs(t.y - v.y) < 23) { eliminar(v, 20); t.y = -99; }
+  }));
+  s.virus.forEach(v => {
+    if (v.vivo && Math.abs(v.x - j.x) < 36 && Math.abs(v.y - j.y) < 28) eliminar(v, 10);
+  });
+  s.virus = s.virus.filter(v => v.vivo);
+}
+
+// diferença entre dois ângulos, sempre entre -PI e PI
+function difAngulo(a, b) { return ((a - b + Math.PI * 3) % (Math.PI * 2)) - Math.PI; }
+
+const ESPACO_GOMOS = 8;   // distância (em passos da trilha) entre um pedaço e outro da cobra
+function pedacosDaCobra(c) {
+  const lista = [];
+  for (let i = 1; i <= c.tamanho; i++) {
+    const p = c.trilha[Math.min(i * ESPACO_GOMOS, c.trilha.length - 1)];
+    if (p) lista.push(p);
+  }
+  return lista;
+}
+
+function atualizarFase3() {
+  const s = estado, j = s.jogador;
+
+  s.proximaCobra--;
+  if (s.proximaCobra <= 0 && s.cobras.length < MAX_COBRAS) { criarCobra(); s.proximaCobra = 80; }
+
+  s.cobras.forEach(c => {
+    c.angulo += Math.sin(s.tempo * 0.09 + c.fase) * 0.09;     // o "zigue-zague" da cobra
+    let velocidade = 1.9;
+    if (c.modo === "passeando") {
+      if (c.y > A - 330) c.angulo += difAngulo(-Math.PI / 2, c.angulo) * 0.06;   // não desce demais
+      if (c.y < 90) c.angulo += difAngulo(Math.PI / 2, c.angulo) * 0.08;
+      if (--c.espera <= 0) {
+        const alvo = SERVIDORES[Math.floor(Math.random() * SERVIDORES.length)];
+        c.modo = "atacando"; c.alvoX = alvo.x + alvo.largura / 2; c.alvoY = alvo.y + 14;
+      }
+    } else {
+      velocidade = 1.7;
+      c.angulo += difAngulo(Math.atan2(c.alvoY - c.y, c.alvoX - c.x), c.angulo) * 0.09;
+      if (Math.hypot(c.alvoX - c.x, c.alvoY - c.y) < 20) {    // entrou no servidor!
+        c.vivo = false; s.uptime -= 15; SONS.dano(); explodir(c.x, c.y, VERMELHO);
+      }
+    }
+    c.x += Math.cos(c.angulo) * velocidade;
+    c.y += Math.sin(c.angulo) * velocidade;
+    if (c.x < 40 || c.x > L - 40) { c.angulo = Math.PI - c.angulo; c.x = Math.max(40, Math.min(L - 40, c.x)); }
+    c.trilha.unshift({ x: c.x, y: c.y });
+    c.trilha.length = Math.min(c.trilha.length, (TAMANHO_COBRA + 1) * ESPACO_GOMOS + 1);
+
+    // encostou no defensor: tira vida e a cobra é empurrada para cima
+    if (c.vivo && Math.abs(c.x - j.x) < 36 && Math.abs(c.y - j.y) < 28) {
+      s.uptime -= 8; SONS.dano(); explodir(c.x, c.y, DEFENSORES[s.escolhido].cor);
+      c.angulo = -Math.PI / 2; c.modo = "passeando"; c.espera = 120; c.y -= 30;
+    }
+  });
+
+  // tiros: cada acerto arranca um pedaço; sem pedaços, acertar a cabeça elimina
+  s.tiros.forEach(t => s.cobras.forEach(c => {
+    if (!c.vivo || t.y < 0) return;
+    const partes = [{ x: c.x, y: c.y }, ...pedacosDaCobra(c)];
+    const acertou = partes.find(p => Math.abs(t.x - p.x) < 24 && Math.abs(t.y - p.y) < 24);
+    if (!acertou) return;
+    t.y = -99;
+    if (c.tamanho > 0) { c.tamanho--; s.pontos += 5; SONS.pedaco(); explodir(acertou.x, acertou.y, CORES[c.cor]); }
+    else { eliminar(c, 40); }
+  }));
+  s.cobras = s.cobras.filter(c => c.vivo);
+}
+
+function atualizarFase4() {
+  const s = estado, h = s.heroi;
+
+  // herói: anda uma casa por vez com as 4 setas
+  if (h.t >= 1) {
+    let dl = 0, dc = 0;
+    if (teclas.ArrowUp || teclas.KeyW) dl = -1;
+    else if (teclas.ArrowDown || teclas.KeyS) dl = 1;
+    else if (teclas.ArrowLeft || teclas.KeyA) dc = -1;
+    else if (teclas.ArrowRight || teclas.KeyD) dc = 1;
+    if (dc) s.direcaoHeroi = dc;
+    if ((dl || dc) && s.lab[h.l + dl][h.c + dc] === 0) andarPara(h, h.l + dl, h.c + dc);
+  }
+  avancar(h);
+
+  // chegou no servidor = venceu a fase!
+  if (h.l === s.saida.l && h.c === s.saida.c && h.t >= 1) {
+    s.pontos += Math.ceil(s.tempoRestante / 60) * 20 + 500;
+    iniciarFase(5);
+    SONS.fase();
+    return;
+  }
+
+  // vírus: depois de 5 segundos, sai do início e persegue o herói (não o servidor!)
+  if (s.soltaVirus > 0) {
+    if (--s.soltaVirus === 0) { s.perseguidor = criarAndante(1, 1, PASSO_VIRUS); SONS.sirene(); }
+    else if (s.soltaVirus % 60 === 0) SONS.bip();
+  } else {
+    const v = s.perseguidor;
+    if (v.t >= 1) {
+      const passo = proximoPasso(v.l, v.c, h.l, h.c);
+      if (passo) andarPara(v, passo[0], passo[1]);
+    }
+    avancar(v);
+    const ph = posicaoNaTela(h), pv = posicaoNaTela(v);
+    if (Math.hypot(ph.x - pv.x, ph.y - pv.y) < CASA * 0.6) { s.tela = "fim"; s.motivo = "pego"; SONS.dano(); }
+  }
+}
+
+function atualizarFase5() {
+  const s = estado;
+
+  // quanto da fase já passou (0 no começo, 1 no final dos 44 s)
+  s.tempoFase++;
+  const progresso = Math.min(1, s.tempoFase / (TEMPOS[4] * 60));
+
+  // vírus saem do portal nas DUAS faixas, sem parar, cada vez mais seguido
+  [0, 1].forEach(faixa => {
+    if (--s.proximoSpawn[faixa] <= 0) {
+      s.estrada.push({ cor: corDoProximoVirus(faixa), x: PORTAL_X + 10, faixa });
+      s.proximoSpawn[faixa] = INTERVALO_INICIAL - (INTERVALO_INICIAL - INTERVALO_MINIMO) * progresso + sortear(20);
+    }
+  });
+
+  // velocidade: vai acelerando com o tempo
+  s.velocidadeVirus = VELOCIDADE_INICIAL + (VELOCIDADE_MAXIMA - VELOCIDADE_INICIAL) * progresso;
+  s.estrada.forEach(v => (v.x += s.velocidadeVirus));
+
+  s.estrada.forEach(v => {
+    // entre a linha amarela e o servidor: se tiver caminhão da cor dele (estacionado ou chegando), ele sobe...
+    if (!v.embarcou && v.x >= GATE_X) {
+      v.passou = true;
+      const c = s.vagas.find(c => c && (c.estado === "vaga" || c.estado === "indo") && c.cor === v.cor && c.reservados < CAPACIDADE);
+      if (c) {
+        const assento = c.reservados++;
+        s.embarques.push({ cor: v.cor, de: { x: v.x, y: yDoVirus(v) }, para: assentoXY(c, assento), t: 0, caminhao: c });
+        v.embarcou = true;
+        SONS.embarque();
+      }
+    }
+    // ...se não tinha, ele segue direto e INVADE o servidor
+    if (!v.embarcou && v.x >= SERVIDOR_X + 30) {
+      v.invadiu = true;
+      s.uptime -= DANO_INVASAO; SONS.dano();
+      explodir(SERVIDOR_X + 40, ESTRADA_Y, CORES_CAMINHAO[v.cor]);
+    }
+  });
+  s.estrada = s.estrada.filter(v => !v.embarcou && !v.invadiu);
+
+  // animação do vírus "voando" até o assento
+  s.embarques.forEach(e => {
+    e.t = Math.min(1, e.t + 1 / 20);
+    if (e.t >= 1 && !e.chegou) {
+      e.chegou = true;
+      const c = e.caminhao;
+      c.ocupados++; s.eliminados++; s.pontos += 10;
+      if (c.ocupados === CAPACIDADE) {                     // lotou: libera a vaga NA HORA e vai embora
+        c.estado = "saindo"; s.vagas[c.vaga] = null; s.saindo.push(c);
+        s.pontos += 30; SONS.buzina();
+      }
+    }
+  });
+  s.embarques = s.embarques.filter(e => !e.chegou);
+
+  // caminhões indo para a vaga (só saem de lá quando lotam)
+  s.vagas.forEach((c, i) => {
+    if (!c) return;
+    if (c.estado === "indo") {
+      c.t = Math.min(1, c.t + 1 / 18);
+      c.x = c.deX + (VAGAS_X[i] - c.deX) * c.t;
+      c.y = c.deY + (VAGA_Y - c.deY) * c.t;
+      if (c.t >= 1) c.estado = "vaga";
+    }
+  });
+  s.saindo.forEach(c => (c.x += 10));
+  s.saindo = s.saindo.filter(c => c.x < L + 100);
+
+  if (s.mensagem && --s.mensagem.t <= 0) s.mensagem = null;
+
+  // aguentou até o tempo acabar = venceu o jogo! (a checagem fica em atualizar)
+}
+
+function andarPara(a, l, c) { a.deL = a.l; a.deC = a.c; a.l = l; a.c = c; a.t = 0; }
+function avancar(a) { if (a.t < 1) a.t = Math.min(1, a.t + 1 / a.passo); }
+function posicaoNaTela(a) {
+  const l = a.deL + (a.l - a.deL) * a.t, c = a.deC + (a.c - a.deC) * a.t;
+  return { x: LAB_X + c * CASA + CASA / 2, y: LAB_Y + l * CASA + CASA / 2 };
+}
+
+// busca em largura (BFS): acha o caminho mais curto até o herói e devolve a primeira casa
+function proximoPasso(l0, c0, l1, c1) {
+  const g = estado.lab, veioDe = new Map(), fila = [[l0, c0]];
+  veioDe.set(l0 + "," + c0, null);
+  while (fila.length) {
+    const [l, c] = fila.shift();
+    if (l === l1 && c === c1) break;
+    for (const [dl, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nl = l + dl, nc = c + dc, chave = nl + "," + nc;
+      if (g[nl] && g[nl][nc] === 0 && !veioDe.has(chave)) { veioDe.set(chave, [l, c]); fila.push([nl, nc]); }
+    }
+  }
+  let atual = [l1, c1];
+  if (!veioDe.has(atual.join(","))) return null;
+  while (true) {
+    const antes = veioDe.get(atual.join(","));
+    if (!antes) return null;
+    if (antes[0] === l0 && antes[1] === c0) return atual;
+    atual = antes;
+  }
+}
+
+function explodir(x, y, cor) {
+  SONS.explosao();
+  for (let i = 0; i < 16; i++) {
+    const ang = Math.random() * Math.PI * 2, vel = 1 + Math.random() * 3.5;
+    estado.particulas.push({ x, y, vx: Math.cos(ang) * vel, vy: Math.sin(ang) * vel, vida: 20 + Math.random() * 15, cor });
+  }
+}
+function atualizarParticulas() {
+  estado.particulas.forEach(p => { p.x += p.vx; p.y += p.vy; p.vida--; });
+  estado.particulas = estado.particulas.filter(p => p.vida > 0);
+}
+
+// =====================================================================
+//  DESENHO (pixel art)
+// =====================================================================
+// estrelas em 3 camadas: as de trás são pequenas e lentas, as da frente maiores e mais rápidas
+const ESTRELAS = Array.from({ length: 170 }, () => ({
+  x: Math.random() * L, y: Math.random() * A, f: Math.random() * 6, camada: Math.floor(Math.random() * 3),
+  cor: ["#ffffff", "#ffffff", "#cfe0ff", "#d9c2ff"][Math.floor(Math.random() * 4)],
+}));
+// nebulosas (manchas coloridas da galáxia)
+const NEBULOSAS = [
+  { x: 260, y: 220, r: 420, cor: "106,43,176", a: 0.22 },
+  { x: 1020, y: 540, r: 460, cor: "30,58,180", a: 0.18 },
+  { x: 720, y: 110, r: 320, cor: "180,45,134", a: 0.10 },
+];
+let estrelaCadente = null;
+const VIRUS = [
+  ["  X  X  X  ", "   XXXXX   ", "X XXXXXXX X", " XX X X XX ",
+   " XXXXXXXXX ", "X XX   XX X", "   XXXXX   ", "  X  X  X  "],
+  [" X   X   X ", "X  XXXXX  X", "  XXXXXXX  ", " XX X X XX ",
+   "XXXXXXXXXXX", "  XX   XX  ", "X  XXXXX  X", " X   X   X "],
+];
+const ESPADA = ["     o", "    o ", "   o  ", " Xo   ", "  X   ", " X X  "];   // o = lâmina, X = cabo
+
+function sprite(desenho, cx, cy, cor, px = 3, detalhe = cor) {
+  const ox = cx - (desenho[0].length * px) / 2, oy = cy - (desenho.length * px) / 2;
+  desenho.forEach((linha, y) => {
+    for (let x = 0; x < linha.length; x++) {
+      if (linha[x] === " ") continue;
+      ctx.fillStyle = linha[x] === "o" ? detalhe : cor;
+      ctx.fillRect(ox + x * px, oy + y * px, px, px);
+    }
+  });
+}
+
+function desenharDefensor(d, x, y, px) { sprite(d.desenho, x, y, d.cor, px, d.detalhe); }
+
+function texto(t, x, y, cor = "#fff", tamanho = 16, alinhar = "left") {
+  ctx.font = `bold ${tamanho}px 'Courier New', monospace`;
+  ctx.textAlign = alinhar; ctx.fillStyle = cor; ctx.fillText(t, x, y);
+}
+
+function desenharFundo() {
+  const t = estado.tempo;
+  ctx.fillStyle = "#020108"; ctx.fillRect(0, 0, L, A);
+  // nebulosas que "respiram" devagar
+  NEBULOSAS.forEach((n, i) => {
+    const x = n.x + Math.sin(t / 400 + i) * 30, y = n.y + Math.cos(t / 500 + i) * 20;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, n.r);
+    g.addColorStop(0, `rgba(${n.cor},${n.a})`); g.addColorStop(1, `rgba(${n.cor},0)`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, L, A);
+  });
+  // estrelas descendo devagar (parece que a nave está viajando) e piscando
+  ESTRELAS.forEach(e => {
+    const vel = [0.04, 0.1, 0.22][e.camada], tam = [1, 2, 2.5][e.camada];
+    const y = (e.y + t * vel) % A;
+    ctx.globalAlpha = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(t / 25 + e.f));
+    ctx.fillStyle = e.cor; ctx.fillRect(e.x | 0, y | 0, tam, tam);
+  });
+  ctx.globalAlpha = 1;
+  // estrela cadente de vez em quando
+  if (!estrelaCadente && t % 360 === 0) estrelaCadente = { x: 200 + Math.random() * (L - 200), y: 20 + Math.random() * 200, vida: 40 };
+  if (estrelaCadente) {
+    const e = estrelaCadente, k = 40 - e.vida;
+    const x = e.x - k * 14, y = e.y + k * 7;
+    const g = ctx.createLinearGradient(x, y, x + 90, y - 45);
+    g.addColorStop(0, "rgba(255,255,255,.9)"); g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.strokeStyle = g; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 90, y - 45); ctx.stroke();
+    if (--e.vida <= 0) estrelaCadente = null;
+  }
+}
+
+function desenharServidor(x, y, largura, i) {
+  ctx.fillStyle = "#9a9a9a"; ctx.fillRect(x, y, largura, 48);
+  ctx.fillStyle = "#4a4a4a"; ctx.fillRect(x + 6, y + 6, largura - 12, 36);
+  for (let u = 0; u < 3; u++) {
+    ctx.fillStyle = "#222"; ctx.fillRect(x + 12, y + 10 + u * 10, largura - 56, 7);
+    const ligado = (estado.tempo / (8 + i + u * 3) | 0) % 3 !== 0;
+    ctx.fillStyle = estado.uptime > 30 ? (ligado ? VERDE : "#0a4a00") : (ligado ? VERMELHO : "#4a0000");
+    ctx.fillRect(x + largura - 34, y + 10 + u * 10, 7, 7);
+    ctx.fillStyle = ligado ? AMARELO : "#4a4200"; ctx.fillRect(x + largura - 22, y + 10 + u * 10, 7, 7);
+  }
+}
+
+function desenharCobra(c) {
+  const alerta = c.modo === "atacando" && (estado.tempo / 5 | 0) % 2;
+  const cor = alerta ? "#fff" : CORES[c.cor];
+  const pedacos = pedacosDaCobra(c);
+  for (let i = pedacos.length - 1; i >= 0; i--) {          // do rabo para a cabeça
+    const p = pedacos[i], t = 24 - i * 1.5;
+    ctx.fillStyle = i % 2 ? cor : "#111";
+    ctx.fillRect(p.x - t / 2 - 2, p.y - t / 2 - 2, t + 4, t + 4);
+    ctx.fillStyle = cor; ctx.fillRect(p.x - t / 2, p.y - t / 2, t, t);
+    ctx.fillStyle = "#000"; ctx.fillRect(p.x - 3, p.y - 3, 6, 6);  // pintinha
+  }
+  // cabeça
+  ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(c.angulo);
+  ctx.fillStyle = cor; ctx.fillRect(-14, -14, 30, 28);
+  ctx.fillStyle = "#fff"; ctx.fillRect(4, -9, 7, 7); ctx.fillRect(4, 3, 7, 7);
+  ctx.fillStyle = "#000"; ctx.fillRect(8, -7, 3, 3); ctx.fillRect(8, 5, 3, 3);
+  if ((estado.tempo / 10 | 0) % 2) {                         // língua
+    ctx.fillStyle = VERMELHO; ctx.fillRect(14, -1, 10, 3); ctx.fillRect(22, -4, 3, 3); ctx.fillRect(22, 2, 3, 3);
+  }
+  ctx.restore();
+}
+
+function desenharLabirinto() {
+  const s = estado, g = s.lab;
+  desenharFundo();
+  for (let l = 0; l < LINHAS; l++) for (let c = 0; c < COLUNAS; c++) {
+    if (g[l][c] !== 1) continue;
+    const x = LAB_X + c * CASA, y = LAB_Y + l * CASA;
+    ctx.fillStyle = "#1b2fd6"; ctx.fillRect(x, y, CASA, CASA);            // parede azul clássica
+    ctx.fillStyle = "#0a1470"; ctx.fillRect(x + 4, y + 4, CASA - 8, CASA - 8);
+  }
+  // servidor da saída, com seta piscando
+  const sx = LAB_X + s.saida.c * CASA, sy = LAB_Y + s.saida.l * CASA;
+  desenharServidor(sx + 2, sy + 4, CASA - 4, 0);
+  ctx.globalAlpha = 0.35 + Math.sin(s.tempo / 8) * 0.25;
+  ctx.fillStyle = VERDE; ctx.fillRect(sx, sy, CASA, CASA);
+  ctx.globalAlpha = 1;
+  if ((s.tempo / 20 | 0) % 2) texto("▼", sx + CASA / 2, sy - 4, VERDE, 22, "center");
+
+  // vírus perseguidor
+  if (s.perseguidor) {
+    const pv = posicaoNaTela(s.perseguidor);
+    sprite(VIRUS[(s.tempo / 10 | 0) % 2], pv.x, pv.y, VERMELHO, 2.5);
+  } else {
+    const inicio = posicaoNaTela({ l: 1, c: 1, deL: 1, deC: 1, t: 1 });
+    ctx.globalAlpha = 0.4; sprite(VIRUS[0], inicio.x, inicio.y, VERMELHO, 2.5); ctx.globalAlpha = 1;
+  }
+
+  // herói com espada
+  const ph = posicaoNaTela(s.heroi), d = DEFENSORES[s.escolhido];
+  desenharDefensor(d, ph.x - 3 * s.direcaoHeroi, ph.y, 2.1);
+  ctx.save();
+  ctx.translate(ph.x + 10 * s.direcaoHeroi, ph.y - 3);
+  ctx.scale(s.direcaoHeroi, 1);
+  ctx.rotate(s.heroi.t < 1 ? Math.sin(s.tempo / 3) * 0.5 : 0);   // balança a espada enquanto anda
+  sprite(ESPADA, 3, -5, AMARELO, 2.9, "#e8eeff");
+  ctx.restore();
+}
+
+// =====================================================================
+//  NAVES DA FASE 5 (desenhos em pixel art)
+// =====================================================================
+// cores derivadas da cor do veículo
+function tom2(hex, f) {   // f < 1 escurece, f > 1 clareia
+  const n = parseInt(hex.slice(1), 16); let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  if (f < 1) { r *= f; g *= f; b *= f; } else { r += (255 - r) * (f - 1); g += (255 - g) * (f - 1); b += (255 - b) * (f - 1); }
+  return `rgb(${r | 0},${g | 0},${b | 0})`;
+}
+function pixelArt(desenho, cx, cy, px, paleta) {
+  const ox = cx - desenho[0].length * px / 2, oy = cy - desenho.length * px / 2;
+  desenho.forEach((linha, y) => { for (let x = 0; x < linha.length; x++) {
+    const ch = linha[x]; if (ch === ".") continue;
+    ctx.fillStyle = paleta[ch] || "#f0f"; ctx.fillRect(ox + x * px, oy + y * px, px + 0.3, px + 0.3);
+  } });
+  return { ox, oy };
+}
+function paletaBase(cor) {
+  const t = estado.tempo, f = (t / 4 | 0) % 3;
+  return { O: "#0b0b14", C: cor, D: tom2(cor, 0.55), K: tom2(cor, 0.35), L: tom2(cor, 1.45),
+           W: "#8fe9ff", w: "#e8fbff", G: "#8a93a6", g: "#4d5566",
+           E: ["#fff3a0", "#ffb02e", "#ff6a1a"][f], F: ["#ffb02e", "#ff6a1a", "#ffe066"][f], R: "#ff3b3b",
+           Y: (t / 12 | 0) % 2 ? "#ffe600" : "#7a6a00", y: (t / 12 | 0) % 2 ? "#7a6a00" : "#ffe600", S: "#05050a" };
+}
+function vagasNave(c, pontos, px, ox, oy, cor) {   // desenha os 5 lugares nas posições da nave
+  pontos.forEach(([gx, gy], i) => {
+    const x = ox + gx * px, y = oy + gy * px;
+    ctx.fillStyle = "#05050a"; ctx.fillRect(x - px * 1.2, y - px * 1.2, px * 2.4, px * 2.4);
+    if (i < c.ocupados) sprite(VIRUS[0], x, y, cor, px * 0.26);
+  });
+}
+
+// ---------- NAVE 1: CAÇA ESTELAR (asas, dois motores, cabine pontuda) ----------
+const CACA = [
+  "........OOOO..................",
+  ".......OLCCDO.................",
+  "......OLCCCDO.................",
+  "OOO..OLCCCCDDOOOOOOOOO........",
+  "OFEOOGGGGGGGGGGGGGGGGGOOO.....",
+  "OFEEGLLLLLLLLLLLLLLLLLLCCOOO..",
+  "OFEEGCCCCCCCCCCCCCCCCCCCCWWWO.",
+  ".OOOGCCCCCCCCCCCCCCCCCCCWWwWWO",
+  "OFEEGDDDDDDDDDDDDDDDDDDDDDDDDO",
+  "OFEEGKKKKKKKKKKKKKKKKKKKKKKKO.",
+  "OFEOOGGGGGGGGGGGGGGGGGOOOOO...",
+  "OOO..ODDDDDKKOOOOOOOO.........",
+  "......ODDDKKO.................",
+  ".......ODKKO..................",
+  "........OOOO..................",
+];
+function naveCaca(c) {
+  const cor = CORES_CAMINHAO[c.cor], px = 4.2;
+  const { ox, oy } = pixelArt(CACA, c.x, c.y, px, paletaBase(cor));
+  vagasNave(c, [[8, 7.5], [11.5, 7.5], [15, 7.5], [18.5, 7.5], [22, 7.5]], px, ox, oy, cor);
+}
+
+// ---------- NAVE 2: CARGUEIRO ESPACIAL (cápsulas de carga, motor grande) ----------
+const CARGUEIRO = [
+  "......OOOOOOOOOOOOOOOOOOOOO.....",
+  ".....OGGGGGGGGGGGGGGGGGGGGGOO...",
+  "OOOOOGLLLLLLLLLLLLLLLLLLLLLLLOO.",
+  "OFFEGGCCCCCCCCCCCCCCCCCCCCCCCWWO",
+  "OFEEGOOOOOOOOOOOOOOOOOOOOOOOCWwWO",
+  "OFEEGO.....................OCWWWO",
+  "OFEEGO.....................OCCCCO",
+  "OFFEGOOOOOOOOOOOOOOOOOOOOOOOCCCO.",
+  "OOOOODDDDDDDDDDDDDDDDDDDDDDDDDO.",
+  ".....OKKYKKKKKYKKKKKYKKKKKYKKKO..",
+  "......OOOOOOOOOOOOOOOOOOOOOOOO...",
+];
+function naveCargueiro(c) {
+  const cor = CORES_CAMINHAO[c.cor], px = 3.9;
+  const des = CARGUEIRO.map(l => l.padEnd(33, "."));
+  const { ox, oy } = pixelArt(des, c.x, c.y, px, paletaBase(cor));
+  vagasNave(c, [[8.5, 6], [12.5, 6], [16.5, 6], [20.5, 6], [24.5, 6]], px, ox, oy, cor);
+}
+
+// ---------- NAVE 3: DISCO VOADOR (cúpula de vidro, luzes piscando, raio trator) ----------
+const DISCO = [
+  "..........OOOOOOOOOO..........",
+  "........OOWWwwWWWWWWOO........",
+  ".......OWWwWWWWWWWWWWWO.......",
+  ".......OWWWWWWWWWWWWWWO.......",
+  "...OOOOOGGGGGGGGGGGGGGOOOOO...",
+  ".OOLLLLLLLLLLLLLLLLLLLLLLLLOO.",
+  "OCCCCCCCCCCCCCCCCCCCCCCCCCCCCO",
+  "OCCCCCCCCCCCCCCCCCCCCCCCCCCCCO",
+  "ODDYDDDDyDDDDYDDDDyDDDDYDDDDyO",
+  ".OKKKKKKKKKKKKKKKKKKKKKKKKKKO.",
+  "...OOOOOOOOOOOOOOOOOOOOOOOO...",
+  ".........OGGGO..OGGGO.........",
+];
+function naveDisco(c) {
+  const cor = CORES_CAMINHAO[c.cor], px = 4.1;
+  const { ox, oy } = pixelArt(DISCO, c.x, c.y, px, paletaBase(cor));
+  vagasNave(c, [[7, 6.9], [11, 6.9], [15, 6.9], [19, 6.9], [23, 6.9]], px, ox, oy, cor);
+  // raio trator piscando embaixo
+  if ((estado.tempo / 20 | 0) % 2) {
+    const g = ctx.createLinearGradient(0, oy + 12 * px, 0, oy + 12 * px + 18);
+    g.addColorStop(0, "rgba(160,255,200,.45)"); g.addColorStop(1, "rgba(160,255,200,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(ox + 10 * px, oy + 12 * px); ctx.lineTo(ox + 20 * px, oy + 12 * px);
+    ctx.lineTo(ox + 23 * px, oy + 12 * px + 18); ctx.lineTo(ox + 7 * px, oy + 12 * px + 18); ctx.fill();
+  }
+}
+const NAVES = { 1: naveCaca, 2: naveCargueiro, 3: naveDisco };
+// nome de cada nave = uma defesa de verdade (a pessoa aprende jogando)
+const NOMES_NAVES = { 1: "NAVE IPS", 2: "NAVE QUARENTENA", 3: "NAVE HONEYPOT" };
+const DESCRICAO_NAVES = {
+  1: ["Sistema de Prevenção de Intrusão:", "detecta e bloqueia ataques na hora"],
+  2: ["Isola os arquivos infectados num", "lugar seguro, longe do sistema"],
+  3: ["Armadilha que atrai os invasores", "para prender e estudar os ataques"],
+};
+
+// onde fica cada um dos 5 lugares de cada nave (para o vírus "pular" no lugar certo)
+function lugares(desenho, px, pontos) {
+  const larg = Math.max(...desenho.map(l => l.length)), ox = -larg * px / 2, oy = -desenho.length * px / 2;
+  return pontos.map(([gx, gy]) => ({ x: ox + gx * px, y: oy + gy * px }));
+}
+const LUGARES_NAVE = {
+  1: lugares(CACA, 4.2, [[8, 7.5], [11.5, 7.5], [15, 7.5], [18.5, 7.5], [22, 7.5]]),
+  2: lugares(CARGUEIRO.map(l => l.padEnd(33, ".")), 3.9, [[8.5, 6], [12.5, 6], [16.5, 6], [20.5, 6], [24.5, 6]]),
+  3: lugares(DISCO, 4.1, [[7, 6.9], [11, 6.9], [15, 6.9], [19, 6.9], [23, 6.9]]),
+};
+
+// desenha o "caminhão" com a nave que a pessoa escolheu
+function desenharCaminhao(c) {
+  NAVES[estado.nave](c);
+}
+
+function desenharCaminhaoEscala(c, esc) {
+  ctx.save(); ctx.translate(c.x, c.y); ctx.scale(esc, esc);
+  desenharCaminhao({ ...c, x: 0, y: 0 });
+  ctx.restore();
+}
+
+const NOMES_CORES = ["VERMELHO", "AZUL", "VERDE", "AMARELO", "ROSA", "LARANJA", "ROXO", "CIANO"];
+
+// caminhão no pátio: o mesmo desenho das vagas, um pouco menor
+function desenharCaminhaoLote(c, selecionado, algumSelecionado) {
+  const sobe = selecionado ? -6 : 0;                         // o escolhido "levanta" um pouquinho
+  ctx.save(); ctx.translate(c.x, c.y + sobe); const esc = ESCALA_PATIO * (selecionado ? 1.15 : 1); ctx.scale(esc, esc);
+  if (algumSelecionado && !selecionado) ctx.globalAlpha = 0.45;   // os outros ficam apagadinhos
+  desenharCaminhao({ ...c, x: 0, y: 0 });
+  ctx.restore();
+  if (selecionado) {
+    const y = c.y + sobe;
+    ctx.shadowColor = AMARELO; ctx.shadowBlur = 18;           // brilho em volta
+    ctx.strokeStyle = AMARELO; ctx.lineWidth = 5;
+    ctx.strokeRect(c.x - 52, y - 24, 100, 50);
+    ctx.shadowBlur = 0;
+    const pulo = Math.sin(estado.tempo / 6) * 5;               // seta pulando em cima
+    ctx.fillStyle = AMARELO; ctx.beginPath();
+    ctx.moveTo(c.x - 10, y - 44 + pulo); ctx.lineTo(c.x + 10, y - 44 + pulo); ctx.lineTo(c.x, y - 30 + pulo);
+    ctx.closePath(); ctx.fill();
+  }
+}
+
+function desenharRodovia() {
+  const s = estado;
+  desenharFundo();
+  // faixa dupla
+  const M = LARG_FAIXA, Y1 = FAIXAS_Y[0], Y2 = FAIXAS_Y[1];
+  FAIXAS_Y.forEach(Y => {
+    ctx.fillStyle = "rgba(28,28,32,.9)"; ctx.fillRect(PORTAL_X, Y - M, JUNTA_X - PORTAL_X, M * 2);
+    ctx.fillStyle = AMARELO; ctx.fillRect(PORTAL_X, Y - M - 2, JUNTA_X - PORTAL_X, 2); ctx.fillRect(PORTAL_X, Y + M, JUNTA_X - PORTAL_X, 2);
+  });
+  // funil que junta as duas faixas até o servidor
+  ctx.fillStyle = "rgba(28,28,32,.9)"; ctx.beginPath();
+  ctx.moveTo(JUNTA_X, Y1 - M); ctx.lineTo(GATE_X, ESTRADA_Y - M); ctx.lineTo(SERVIDOR_X - 8, ESTRADA_Y - M);
+  ctx.lineTo(SERVIDOR_X - 8, ESTRADA_Y + M); ctx.lineTo(GATE_X, ESTRADA_Y + M); ctx.lineTo(JUNTA_X, Y2 + M); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = AMARELO; ctx.lineWidth = 2; ctx.beginPath();
+  ctx.moveTo(JUNTA_X, Y1 - M - 1); ctx.lineTo(GATE_X, ESTRADA_Y - M - 1); ctx.lineTo(SERVIDOR_X - 8, ESTRADA_Y - M - 1);
+  ctx.moveTo(JUNTA_X, Y2 + M + 1); ctx.lineTo(GATE_X, ESTRADA_Y + M + 1); ctx.lineTo(SERVIDOR_X - 8, ESTRADA_Y + M + 1); ctx.stroke();
+  // cancela
+  for (let i = 0; i < 4; i++) { ctx.fillStyle = i % 2 ? "#000" : AMARELO; ctx.fillRect(GATE_X, ESTRADA_Y - M + i * 8.5, 5, 8.5); }
+  // portais roxos de onde os vírus saem
+  FAIXAS_Y.forEach(Y => {
+    const g = ctx.createRadialGradient(PORTAL_X - 6, Y, 2, PORTAL_X - 6, Y, 26);
+    g.addColorStop(0, "rgba(220,160,255,.95)"); g.addColorStop(0.5, "rgba(155,92,255,.6)"); g.addColorStop(1, "rgba(155,92,255,0)");
+    ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(PORTAL_X - 6, Y, 12, 26, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#c9a6ff"; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.ellipse(PORTAL_X - 6, Y, 9 + Math.sin(s.tempo / 8) * 2, 22, 0, 0, Math.PI * 2); ctx.stroke();
+  });
+  // servidor no fim da estrada
+  texto("SERVIDOR", SERVIDOR_X + 55, ESTRADA_Y - 40, "#aaa", 12, "center");
+  desenharServidor(SERVIDOR_X, ESTRADA_Y - 24, 110, 0);
+  // vírus nas faixas
+  s.estrada.forEach(v => sprite(VIRUS[(s.tempo / 20 | 0) % 2], v.x, yDoVirus(v), CORES_CAMINHAO[v.cor], 2.1));
+  // vagas
+  texto(`VAGAS (máx. ${VAGAS_X.length})`, L / 2, VAGA_Y - 52, "#aaa", 13, "center");
+  VAGAS_X.forEach((vx, i) => {
+    const destacar = s.selecionado && s.selecionado.estado === "lote" && !s.vagas[i] && (s.tempo / 20 | 0) % 2;
+    ctx.strokeStyle = destacar ? AMARELO : "#666"; ctx.lineWidth = 2; ctx.setLineDash([8, 6]);
+    ctx.strokeRect(vx - 62, VAGA_Y - 32, 124, 64); ctx.setLineDash([]);
+    if (!s.vagas[i]) texto(`VAGA ${i + 1}`, vx, VAGA_Y + 5, "#444", 12, "center");
+  });
+  // pátio de caminhões
+  texto(`HANGAR · ${NOMES_NAVES[estado.nave]}  ·  clique na nave e depois na vaga (ou setas + ESPAÇO)`, LOTE_X, LOTE_Y - 12, "#aaa", 13);
+  ctx.fillStyle = "rgba(18,18,24,.82)"; ctx.fillRect(LOTE_X, LOTE_Y, LOTE_L, LOTE_A);
+  ctx.fillStyle = "#333";
+  for (let f = 0; f < FILEIRAS_LOTE; f++) for (let x = LOTE_X + 10; x < LOTE_X + LOTE_L - 10; x += 40) ctx.fillRect(x, 432 + f * ESPACO_Y, 22, 3);
+  const algum = s.selecionado && s.selecionado.estado === "lote";
+  s.lote.filter(c => c.estado === "lote" && c !== s.selecionado).forEach(c => desenharCaminhaoLote(c, false, algum));
+  if (algum) {
+    desenharCaminhaoLote(s.selecionado, true, true);         // desenhado por último, por cima de todos
+    texto(`ESCOLHIDO: ${NOMES_CORES[s.selecionado.cor]}  →  agora clique numa vaga`, L / 2, 198,
+          CORES_CAMINHAO[s.selecionado.cor], 16, "center");
+  }
+  // caminhões nas vagas e vírus embarcando
+  s.vagas.forEach(c => c && desenharCaminhaoEscala(c, ESCALA_VAGA));
+  s.saindo.forEach(c => desenharCaminhaoEscala(c, ESCALA_VAGA));
+  s.embarques.forEach(e => {
+    const x = e.de.x + (e.para.x - e.de.x) * e.t, y = e.de.y + (e.para.y - e.de.y) * e.t - Math.sin(e.t * Math.PI) * 40;
+    sprite(VIRUS[0], x, y, CORES_CAMINHAO[e.cor], 2);
+  });
+  if (s.mensagem) {                                          // aviso com fundo escuro pra ler fácil
+    ctx.fillStyle = "rgba(0,0,0,.85)"; ctx.fillRect(L / 2 - 330, VAGA_Y + 46, 660, 34);
+    texto(s.mensagem.texto, L / 2, VAGA_Y + 70, VERMELHO, 18, "center");
+  }
+}
+
+function desenharHUD() {
+  const s = estado, d = DEFENSORES[s.escolhido];
+  texto(somLigado ? "[M] SOM: LIGADO" : "[M] SOM: DESLIGADO", 28, A - 12, "#555", 11);
+  texto("PONTOS", 28, 36); texto(String(s.pontos).padStart(6, "0"), 112, 36, CIANO);
+  desenharVidas(212, 30, 3);
+  texto("FASE", L - 58, 36, "#fff", 16, "right"); texto(String(s.fase), L - 28, 36, AMARELO, 16, "right");
+
+  // TIMER: fica vermelho nos últimos 10 segundos
+  const seg = Math.ceil(s.tempoRestante / 60);
+  const relogio = Math.floor(seg / 60) + ":" + String(seg % 60).padStart(2, "0");
+  if (s.fase !== 4) texto("TEMPO " + relogio, L - 130, 36, seg <= 10 ? VERMELHO : "#fff", 16, "right");
+
+  if (s.fase === 4) {
+    // no labirinto, o meio do topo mostra o aviso do vírus
+    if (s.soltaVirus > 0) texto(`⚠ VÍRUS SOLTO EM ${Math.ceil(s.soltaVirus / 60)}`, L / 2, 36, AMARELO, 18, "center");
+    else if (piscando()) texto("FUJA! CHEGUE AO SERVIDOR!", L / 2, 36, VERMELHO, 18, "center");
+    texto(`PLAYER: ${s.nome} · ${d.profissao.toUpperCase()}`, L / 2, A - 12, d.cor, 13, "center");
+    ctx.fillStyle = VERDE; ctx.fillRect(0, 54, L, 2);
+    return;
+  }
+
+  // barra de PROTEÇÃO: % eliminados na fase
+  const pct = s.fase === 5
+    ? Math.min(100, Math.floor((1 - s.tempoRestante / (TEMPOS[4] * 60)) * 100))   // fase 5: quanto do tempo já aguentou
+    : Math.min(100, Math.floor(s.eliminados / metaDaFase() * 100));
+  const bx = L / 2 - 110, bw = 220;
+  texto("PROTEÇÃO", bx - 12, 35, "#fff", 14, "right");
+  ctx.fillStyle = "#222"; ctx.fillRect(bx, 22, bw, 16);
+  ctx.fillStyle = CIANO; ctx.fillRect(bx, 22, bw * pct / 100, 16);
+  ctx.fillStyle = "#000"; for (let x = bx + 10; x < bx + bw; x += 10) ctx.fillRect(x, 22, 2, 16);
+  texto(pct + "%", bx + bw + 12, 36);
+  ctx.fillStyle = VERDE; ctx.fillRect(0, 54, L, 2);
+
+  // UPTIME (vida dos servidores) — na fase 5 fica no meio da tela, porque embaixo é o estacionamento
+  const uy = s.fase === 5 ? 214 : A - 86;
+  texto("UPTIME", 28, uy, "#fff", 14);
+  ctx.fillStyle = "#222"; ctx.fillRect(96, uy - 12, 180, 14);
+  ctx.fillStyle = s.uptime > 60 ? VERDE : s.uptime > 30 ? AMARELO : VERMELHO;
+  ctx.fillRect(96, uy - 12, 1.8 * s.uptime, 14);
+  texto(s.uptime + "%", 286, uy, "#fff", 14);
+
+  texto(`PLAYER: ${s.nome}`, L - 28, uy - 12, AMARELO, 15, "right");
+  texto(d.profissao.toUpperCase(), L - 28, uy + 6, d.cor, 12, "right");
+}
+
+const CORACAO = [" XX XX ", "XXXXXXX", "XXXXXXX", " XXXXX ", "  XXX  ", "   X   "];
+function desenharVidas(x, y, px) {
+  for (let i = 0; i < VIDAS; i++) sprite(CORACAO, x + i * px * 9, y, i < estado.vidas ? VERMELHO : "#333", px);
+}
+
+function caixaMensagem() { ctx.fillStyle = "#000000cc"; ctx.fillRect(0, 0, L, A); }
+
+function titulo(t, y, cor = AMARELO, tamanho = 52) {
+  ctx.font = `bold ${tamanho}px 'Courier New', monospace`; ctx.textAlign = "center";
+  ctx.fillStyle = VERMELHO; ctx.fillText(t, L / 2 + 3, y + 3);
+  ctx.fillStyle = cor; ctx.fillText(t, L / 2, y);
+}
+
+function piscando() { return (estado.tempo / 30 | 0) % 2 === 0; }
+
+function telaNome() {
+  desenharFundo();
+  sprite(VIRUS[0], L / 2 - 110, 150, VERMELHO, 5);
+  sprite(VIRUS[1], L / 2, 150, VERDE, 5);
+  sprite(VIRUS[0], L / 2 + 110, 150, CIANO, 5);
+  titulo("DEFENDA O SERVIDOR", 270);
+  texto("DIGITE SEU PRIMEIRO NOME", L / 2, 360, "#fff", 20, "center");
+  ctx.strokeStyle = VERDE; ctx.lineWidth = 3; ctx.strokeRect(L / 2 - 200, 385, 400, 60);
+  texto(estado.nome + (piscando() ? "_" : " "), L / 2, 427, VERDE, 30, "center");
+  if (estado.nome) texto("APERTE ENTER PARA CONTINUAR", L / 2, 500, "#888", 16, "center");
+  texto("Dica: clique duas vezes na tela (ou aperte F11) para TELA CHEIA · jogo com SOM", L / 2, A - 40, "#555", 14, "center");
+}
+
+function tecla(rotulo, x, y) {          // desenha uma "tecla" com borda
+  ctx.font = "bold 15px 'Courier New', monospace";
+  const w = ctx.measureText(rotulo).width + 18;
+  ctx.strokeStyle = AMARELO; ctx.lineWidth = 2; ctx.strokeRect(x, y - 18, w, 26);
+  texto(rotulo, x + 9, y, AMARELO, 15);
+  return x + w + 8;
+}
+
+function telaInstrucoes() {
+  desenharFundo();
+  titulo("COMO JOGAR", 80, AMARELO, 42);
+  // selo "em desenvolvimento"
+  ctx.fillStyle = "#3a2a00"; ctx.fillRect(L / 2 - 250, 104, 500, 32);
+  ctx.strokeStyle = LARANJA; ctx.lineWidth = 2; ctx.strokeRect(L / 2 - 250, 104, 500, 32);
+  texto("JOGO EM DESENVOLVIMENTO · 5 FASES", L / 2, 126, LARANJA, 17, "center");
+
+  // comandos
+  const x0 = 90;
+  texto("COMANDOS", x0, 190, CIANO, 20);
+  const comandos = [
+    [["←", "↑", "↓", "→"], "mover e escolher"],
+    [["ESPAÇO"], "atirar / mandar a nave escolhida"],
+    [["MOUSE"], "mover, atirar (segure o clique) e escolher"],
+    [["ENTER"], "confirmar e continuar"],
+    [["M"], "ligar ou desligar o som"],
+    [["2 CLIQUES"], "tela cheia"],
+  ];
+  comandos.forEach(([teclas_, desc], i) => {
+    const y = 240 + i * 50;
+    let x = x0;
+    teclas_.forEach(t => (x = tecla(t, x, y)));
+    texto(desc, Math.max(x + 6, x0 + 190), y, "#ddd", 15);
+  });
+
+  // fases
+  const x1 = 760;
+  texto("AS 5 FASES", x1, 190, CIANO, 20);
+  const fases = [
+    ["1", "Invasão", "elimine a formação de vírus"],
+    ["2", "Mergulho", "não deixe entrarem nos servidores"],
+    ["3", "Cobras-vírus", "arranque pedaço por pedaço"],
+    ["4", "Labirinto", "fuja do vírus até o servidor"],
+    ["5", "Rodovia", "ache a nave da cor certa"],
+  ];
+  fases.forEach(([n, nome, desc], i) => {
+    const y = 240 + i * 62;
+    ctx.fillStyle = AMARELO; ctx.fillRect(x1, y - 20, 30, 30);
+    texto(n, x1 + 15, y + 2, "#000", 18, "center");
+    texto(nome, x1 + 44, y - 2, "#fff", 17);
+    texto(desc, x1 + 44, y + 18, "#999", 13);
+  });
+
+  if (piscando()) texto("APERTE ENTER OU CLIQUE PARA CONTINUAR", L / 2, A - 40, "#fff", 18, "center");
+}
+
+function telaEscolha() {
+  desenharFundo();
+  titulo("ESCOLHA SEU DEFENSOR", 110, AMARELO, 40);
+  texto(`PLAYER: ${estado.nome}`, L / 2, 150, "#fff", 18, "center");
+  DEFENSORES.forEach((d, i) => {
+    const cx = L / 2 + (i - 1) * 360, cy = 370, sel = i === estado.escolhido;
+    ctx.fillStyle = sel ? "#1a1a1a" : "#0a0a0a"; ctx.fillRect(cx - 145, cy - 150, 290, 330);
+    ctx.strokeStyle = sel ? AMARELO : "#333"; ctx.lineWidth = sel ? 4 : 2; ctx.strokeRect(cx - 145, cy - 150, 290, 330);
+    const pulo = sel ? Math.sin(estado.tempo / 10) * 5 : 0;
+    desenharDefensor(d, cx, cy - 40 + pulo, 8);
+    texto(d.nome, cx, cy + 70, sel ? "#fff" : "#888", 20, "center");
+    texto(d.profissao, cx, cy + 105, sel ? d.cor : "#555", 15, "center");
+    texto(d.descricao, cx, cy + 135, sel ? "#aaa" : "#444", 12, "center");
+  });
+  if (piscando()) texto("← → E ENTER, OU CLIQUE NO DEFENSOR", L / 2, A - 60, "#fff", 18, "center");
+  texto("M liga/desliga o som · os comandos de cada fase aparecem antes dela começar", L / 2, A - 30, "#666", 14, "center");
+}
+
+const AVISOS = {
+  1: ["FASE 1", ["Elimine os vírus antes que o tempo acabe!"]],
+  2: ["FASE 2", ["Os vírus vão tentar ENTRAR nos servidores.", "Atire neles ou bloqueie com o seu defensor."]],
+  3: ["FASE 3", ["COBRAS-VÍRUS! Cada tiro arranca um pedaço do corpo.", "Sem corpo, acerte a cabeça. Não deixe entrarem nos servidores!"]],
+  4: ["FASE 4", ["Saia do LABIRINTO e chegue ao servidor ▼ (use ↑ ↓ ← →).",
+                 `Em ${SEGUNDOS_ATE_VIRUS_SAIR} segundos um vírus vai correr atrás de você. Não deixe ele te pegar!`]],
+  5: ["FASE FINAL: RODOVIA", ["AGUENTE 44 SEGUNDOS! Os vírus vêm por DUAS faixas e não param de chegar.",
+                              "Clique na nave da MESMA COR e depois numa vaga (5 vírus por nave, 4 vagas).",
+                              "Passou da linha amarela sem nave da cor dele? Ele INVADE o servidor!"]],
+};
+
+function desenhar() {
+  const s = estado;
+  if (s.tela === "nome") return telaNome();
+  if (s.tela === "escolha") return telaEscolha();
+  if (s.tela === "instrucoes") return telaInstrucoes();
+
+  if (s.fase === 4) desenharLabirinto();
+  else if (s.fase === 5) desenharRodovia();
+  else {
+    desenharFundo();
+    SERVIDORES.forEach((srv, i) => desenharServidor(srv.x, srv.y, srv.largura, i));
+    s.virus.filter(v => v.vivo).forEach(v => {
+      const quadro = (s.tempo / 25 | 0) % 2;
+      const alerta = v.modo === "atacando" && (s.tempo / 5 | 0) % 2;
+      sprite(VIRUS[quadro], v.x, v.y, alerta ? "#fff" : CORES[v.cor], PX_VIRUS);
+    });
+    s.cobras.forEach(desenharCobra);
+    ctx.fillStyle = "#fff"; s.tiros.forEach(t => ctx.fillRect(t.x - 4, t.y - 22, 8, 24));
+    ctx.fillStyle = AMARELO;
+    s.ataques.forEach(a => {
+      const z = (s.tempo / 4 | 0) % 2 ? 4 : -4;
+      ctx.fillRect(a.x - 3 + z, a.y - 10, 6, 6); ctx.fillRect(a.x - 3 - z, a.y - 4, 6, 6); ctx.fillRect(a.x - 3 + z, a.y + 2, 6, 6);
+    });
+    desenharDefensor(DEFENSORES[s.escolhido], s.jogador.x, s.jogador.y, PX_DEFENSOR);
+  }
+  s.particulas.forEach(p => { ctx.globalAlpha = p.vida / 35; ctx.fillStyle = p.cor; ctx.fillRect(p.x, p.y, 4, 4); });
+  ctx.globalAlpha = 1;
+  desenharHUD();
+
+  if (s.tela === "aviso") {
+    caixaMensagem();
+    if (s.fase >= 4) { ctx.fillStyle = "#000"; ctx.fillRect(0, 60, L, A - 60); }   // esconde o labirinto: nada de decorar o caminho!
+    const [nomeFase, linhas] = AVISOS[s.fase];
+    if (s.fase > 1) titulo(`VOCÊ GANHOU A FASE ${s.fase - 1}!`, A / 2 - 90, VERDE, 40);
+    titulo(nomeFase, A / 2 - 20, AMARELO, 46);
+    linhas.forEach((l, i) => texto(l, L / 2, A / 2 + 30 + i * 30, i ? "#aaa" : "#fff", 18, "center"));
+    if (s.fase !== 4 && s.fase !== 5) texto(`Você tem ${TEMPOS[s.fase - 1]} segundos.`, L / 2, A / 2 + 30 + linhas.length * 30 + 10, CIANO, 16, "center");
+    // botão CONTINUAR
+    const b = BOTAO, brilho = (s.tempo / 30 | 0) % 2;
+    ctx.fillStyle = brilho ? VERDE : "#2bd10f"; ctx.fillRect(b.x, b.y, b.largura, b.altura);
+    ctx.fillStyle = "#000"; ctx.fillRect(b.x + 4, b.y + 4, b.largura - 8, b.altura - 8);
+    texto("▶ CONTINUAR", L / 2, b.y + 36, VERDE, 24, "center");
+    texto("clique ou aperte ENTER", L / 2, b.y + b.altura + 24, "#777", 13, "center");
+  }
+  if (s.tela === "escolhaNave") {
+    desenharFundo();
+    titulo("ESCOLHA SUA NAVE", 130, AMARELO, 46);
+    texto("Cada nave é uma defesa de verdade. Clique numa nave (ou use ← → e ENTER).", L / 2, 180, "#aaa", 18, "center");
+    [1, 2, 3].forEach((n, i) => {
+      const cx = L / 2 + (n - 2) * 370, cy = A / 2 + 10, eh = s.nave === n;
+      ctx.fillStyle = eh ? "rgba(255,230,0,.08)" : "rgba(0,0,0,.5)"; ctx.fillRect(cx - 165, cy - 130, 330, 270);
+      ctx.strokeStyle = eh ? AMARELO : "#444"; ctx.lineWidth = eh ? 4 : 2; ctx.strokeRect(cx - 165, cy - 130, 330, 270);
+      const cor = (s.tempo / 50 | 0) % CORES_CAMINHAO.length;                 // vai trocando de cor
+      ctx.save(); ctx.translate(cx, cy - 40); ctx.scale(2.1, 2.1);
+      NAVES[n]({ cor, x: 0, y: 0, ocupados: 3 }); ctx.restore();
+      texto(NOMES_NAVES[n], cx, cy + 68, eh ? AMARELO : "#fff", 22, "center");
+      DESCRICAO_NAVES[n].forEach((l, k) => texto(l, cx, cy + 96 + k * 20, eh ? "#ddd" : "#999", 14, "center"));
+      if (eh) texto("▲ ESCOLHIDA", cx, cy + 165, AMARELO, 16, "center");
+    });
+    if (piscando()) texto("ENTER PARA COMEÇAR", L / 2, A - 40, "#fff", 18, "center");
+  }
+  if (s.tela === "vitoria") {
+    desenharFundo();
+    titulo("MISSÃO CONCLUÍDA!", A / 2 - 150, VERDE);
+    texto(`Você foi incrível, ${s.nome}! Os servidores estão seguros graças a você.`, L / 2, A / 2 - 90, "#fff", 22, "center");
+    texto(`${s.pontos} PONTOS`, L / 2, A / 2 - 45, CIANO, 28, "center");
+    texto("Obrigada por jogar!", L / 2, A / 2 + 30, AMARELO, 26, "center");
+    texto("Este jogo faz parte do meu aprendizado.", L / 2, A / 2 + 70, "#ddd", 20, "center");
+    texto("Feedback: malanchinosara@gmail.com", L / 2, A / 2 + 105, VERDE, 20, "center");
+    if (piscando()) texto("ENTER PARA JOGAR DE NOVO", L / 2, A / 2 + 170, "#fff", 18, "center");
+  }
+  const motivos = { tempo: "TEMPO ESGOTADO!", pego: "O VÍRUS TE PEGOU!" };
+  if (s.tela === "perdeuVida") {
+    caixaMensagem();
+    titulo(motivos[s.motivo] || "SERVIDOR CAIU!", A / 2 - 90);
+    texto("VOCÊ PERDEU UMA VIDA!", L / 2, A / 2 - 30, "#fff", 22, "center");
+    desenharVidas(L / 2 - 54, A / 2 + 20, 6);
+    texto(`Ainda ${s.vidas === 1 ? "resta 1 vida" : `restam ${s.vidas} vidas`}.`, L / 2, A / 2 + 80, "#aaa", 16, "center");
+    if (piscando()) texto(`ENTER PARA TENTAR A FASE ${s.fase} DE NOVO`, L / 2, A / 2 + 130, AMARELO, 18, "center");
+  }
+  if (s.tela === "fim") {
+    caixaMensagem();
+    titulo("GAME OVER", A / 2 - 60, VERMELHO, 60);
+    texto(motivos[s.motivo] || "SERVIDOR CAIU!", L / 2, A / 2, AMARELO, 20, "center");
+    texto(`Suas vidas acabaram, ${s.nome}. Você chegou na fase ${s.fase} com ${s.pontos} pontos.`, L / 2, A / 2 + 40, "#fff", 18, "center");
+    if (piscando()) texto("ENTER PARA JOGAR DE NOVO", L / 2, A / 2 + 90, "#fff", 16, "center");
+  }
+}
+
+// =====================================================================
+//  LOOP PRINCIPAL — 60 atualizações por segundo em qualquer monitor
+// =====================================================================
+let ultimo = performance.now(), acumulado = 0;
+function loop(agora) {
+  acumulado += Math.min(agora - ultimo, 100); ultimo = agora;
+  while (acumulado >= 1000 / 60) { atualizar(); acumulado -= 1000 / 60; }
+  desenhar();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
